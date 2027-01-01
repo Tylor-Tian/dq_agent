@@ -10,8 +10,26 @@ import pandas as pd
 from dq_agent.rules.base import RuleResult, build_samples, register_check
 
 
-def _status(failing_ratio: float, threshold: float) -> str:
-    return "PASS" if failing_ratio <= threshold else "FAIL"
+def _rule_result(
+    name: str,
+    column: str,
+    series: pd.Series,
+    fail_mask: pd.Series,
+    sample_rows: int,
+    threshold: float = 0.0,
+) -> RuleResult:
+    total_count = len(series)
+    failed_count = int(fail_mask.sum())
+    failing_ratio = failed_count / total_count if total_count else 0.0
+    return RuleResult(
+        rule_id=f"{name}:{column}",
+        column=column,
+        status="PASS" if failing_ratio <= threshold else "FAIL",
+        failing_ratio=failing_ratio,
+        failed_count=failed_count,
+        total_count=total_count,
+        samples=build_samples(series, fail_mask, sample_rows) if failed_count else [],
+    )
 
 
 @register_check("not_null")
@@ -22,19 +40,7 @@ def check_not_null(
     sample_rows: int,
 ) -> RuleResult:
     max_null_rate = float(params.get("max_null_rate", 0.0))
-    total_count = int(series.shape[0])
-    null_mask = series.isna()
-    failed_count = int(null_mask.sum())
-    failing_ratio = failed_count / total_count if total_count else 0.0
-    return RuleResult(
-        rule_id=f"not_null:{column}",
-        column=column,
-        status=_status(failing_ratio, max_null_rate),
-        failing_ratio=failing_ratio,
-        failed_count=failed_count,
-        total_count=total_count,
-        samples=build_samples(series, null_mask, sample_rows),
-    )
+    return _rule_result("not_null", column, series, series.isna(), sample_rows, max_null_rate)
 
 
 @register_check("unique")
@@ -44,20 +50,8 @@ def check_unique(
     params: Dict[str, Any],
     sample_rows: int,
 ) -> RuleResult:
-    total_count = int(series.shape[0])
-    non_null = series.notna()
-    dup_mask = non_null & series.duplicated(keep=False)
-    failed_count = int(dup_mask.sum())
-    failing_ratio = failed_count / total_count if total_count else 0.0
-    return RuleResult(
-        rule_id=f"unique:{column}",
-        column=column,
-        status=_status(failing_ratio, 0.0),
-        failing_ratio=failing_ratio,
-        failed_count=failed_count,
-        total_count=total_count,
-        samples=build_samples(series, dup_mask, sample_rows),
-    )
+    dup_mask = series.notna() & series.duplicated(keep=False)
+    return _rule_result("unique", column, series, dup_mask, sample_rows)
 
 
 @register_check("range")
@@ -67,24 +61,13 @@ def check_range(
     params: Dict[str, Any],
     sample_rows: int,
 ) -> RuleResult:
-    total_count = int(series.shape[0])
     values = pd.to_numeric(series, errors="coerce")
     fail_mask = values.isna()
     if "min" in params and params["min"] is not None:
         fail_mask |= values < float(params["min"])
     if "max" in params and params["max"] is not None:
         fail_mask |= values > float(params["max"])
-    failed_count = int(fail_mask.sum())
-    failing_ratio = failed_count / total_count if total_count else 0.0
-    return RuleResult(
-        rule_id=f"range:{column}",
-        column=column,
-        status=_status(failing_ratio, 0.0),
-        failing_ratio=failing_ratio,
-        failed_count=failed_count,
-        total_count=total_count,
-        samples=build_samples(series, fail_mask, sample_rows),
-    )
+    return _rule_result("range", column, series, fail_mask, sample_rows)
 
 
 @register_check("allowed_values")
@@ -95,19 +78,7 @@ def check_allowed_values(
     sample_rows: int,
 ) -> RuleResult:
     allowed = set(params.get("values", []))
-    total_count = int(series.shape[0])
-    fail_mask = ~series.isin(allowed)
-    failed_count = int(fail_mask.sum())
-    failing_ratio = failed_count / total_count if total_count else 0.0
-    return RuleResult(
-        rule_id=f"allowed_values:{column}",
-        column=column,
-        status=_status(failing_ratio, 0.0),
-        failing_ratio=failing_ratio,
-        failed_count=failed_count,
-        total_count=total_count,
-        samples=build_samples(series, fail_mask, sample_rows),
-    )
+    return _rule_result("allowed_values", column, series, ~series.isin(allowed), sample_rows)
 
 
 @register_check("string_noise")
@@ -137,8 +108,6 @@ def check_string_noise(
     treat_empty_as_null = bool(params.get("treat_empty_as_null", True))
     max_rate = float(params.get("max_rate", 0.0))
 
-    total_count = int(series.shape[0])
-
     # No patterns configured => always PASS (opt-in check).
     if not contains and not regex:
         return RuleResult(
@@ -147,7 +116,7 @@ def check_string_noise(
             status="PASS",
             failing_ratio=0.0,
             failed_count=0,
-            total_count=total_count,
+            total_count=len(series),
             samples=[],
         )
 
@@ -155,24 +124,17 @@ def check_string_noise(
     s = series.astype("string")
     if strip:
         s = s.str.strip()
-    if treat_empty_as_null:
+    if regex and treat_empty_as_null:
         s = s.replace("", pd.NA)
 
-    non_null = s.notna()
-    s2 = s.fillna("")
+    # Only literals can safely share one scan. Regexes may have their own flags or groups.
+    literals = dict.fromkeys(str(sub) for sub in contains if sub is not None)
+    pattern = "|".join(re.escape(sub) for sub in literals if sub)
+    if pattern:
+        mask = s.str.contains(pattern, case=not ignore_case, na=False)
+    else:
+        mask = pd.Series(False, index=s.index)
 
-    # Build a boolean mask for any pattern matches.
-    mask = pd.Series(False, index=s2.index)
-    # literal substrings: escape into regex
-    for sub in contains:
-        if sub is None:
-            continue
-        sub = str(sub)
-        if sub == "":
-            continue
-        mask |= s2.str.contains(re.escape(sub), regex=True, case=not ignore_case, na=False)
-
-    # regex patterns
     flags = re.IGNORECASE if ignore_case else 0
     for pat in regex:
         if pat is None:
@@ -180,18 +142,6 @@ def check_string_noise(
         pat = str(pat)
         if pat == "":
             continue
-        mask |= s2.str.contains(pat, regex=True, flags=flags, na=False)
+        mask |= s.str.contains(pat, flags=flags, na=False)
 
-    fail_mask = non_null & mask
-    failed_count = int(fail_mask.sum())
-    failing_ratio = failed_count / total_count if total_count else 0.0
-
-    return RuleResult(
-        rule_id=f"string_noise:{column}",
-        column=column,
-        status=_status(failing_ratio, max_rate),
-        failing_ratio=failing_ratio,
-        failed_count=failed_count,
-        total_count=total_count,
-        samples=build_samples(series, fail_mask, sample_rows),
-    )
+    return _rule_result("string_noise", column, series, mask, sample_rows, max_rate)

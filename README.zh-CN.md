@@ -5,6 +5,8 @@
 
 一个最小可复现的 **数据质量（Data Quality）+ 异常检测 CLI**，内置离线可运行的合成数据 Demo。
 
+[English README](README.md)
+
 ## 它是什么（What it is）
 
 - 本地/离线可运行的数据质量 CLI，输入支持 CSV/Parquet，规则支持 YAML/JSON。
@@ -261,11 +263,32 @@ columns:
 - `outlier_mad`
 - `missing_rate`
 
+### 字符串匹配与报告样本
+
+- `string_noise` 一次扫描即可匹配 `contains` 中的所有字面子串，`regex` 中的正则表达式各自执行。同一行匹配多个条件也只计一次。
+- 五种规则共用失败计数和阈值判断逻辑。规则和异常检测器按输入顺序选取样本。将 `report.sample_rows` 设为 `0` 可以省略样本，保留完整计数和指标。
+- `outlier_mad` 现在按行位置配对原值和带正负号的 z 分数。即使多行的 `row_index` 相同，每个样本也能保留自己的分数。
+
 ## 测试
 
 ```bash
 pytest -q
 ```
+
+### 离线性能检查
+
+按仓库开发模式安装后，在仓库根目录运行以下命令。
+
+```bash
+python -m pytest -q tests/test_rules.py tests/test_anomalies.py
+python -m scripts.bench_string_noise --patterns 8 --rows 500000 --repeats 7
+```
+
+[基准脚本](scripts/bench_string_noise.py) 重复使用 10 行合成数据，生成 50 万行的 Parquet 文件。使用 8 个字面子串时，脚本检查是否匹配 20 万行，并将每次运行的报告去除动态字段后与预热报告对比。快速检查可用 `--rows 1000 --repeats 2`。
+
+在一次 Windows 本地对照中（Python 3.12、pandas 3.1.2、PyArrow 27.0.0），[基线 `a168e69`](https://github.com/Tylor-Tian/dq_agent/commit/a168e694155c7c819322819f681a950b48d6cc11) 的**进程内 CLI** 耗时中位数为 **578 毫秒**（502–665 毫秒），重构后为 **266 毫秒**（250–314 毫秒）。两版各预热一次，再交替计时各 7 次，包含读取 Parquet 和写入运行产物的时间，不含 Python 启动时间。
+
+实际耗时取决于数据和机器。做本地对照时，将基准脚本复制到基线版本的 `scripts/` 目录，在两个版本的仓库根目录用同一 Python 环境运行相同的基准命令。
 
 ## 项目结构（高层）
 
@@ -275,6 +298,7 @@ pytest -q
 - `dq_agent/contract.py`：配置契约校验
 - `dq_agent/rules/`：确定性规则
 - `dq_agent/anomalies/`：异常检测器
+- `dq_agent/samples.py` 负责选取和格式化规则与异常样本
 - `dq_agent/report/`：JSON + Markdown 报告输出
 - `tests/`：单元与集成测试
 

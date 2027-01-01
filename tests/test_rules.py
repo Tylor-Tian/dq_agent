@@ -59,3 +59,52 @@ def test_string_noise_rule_detects_literal_patterns():
     # only 2 non-null values match the patterns
     assert result["failed_count"] == 2
     assert any(s["value"] == "bad*" for s in result["samples"])
+
+
+def test_string_noise_counts_each_row_once_and_keeps_original_values():
+    df = pd.DataFrame({"txt": [" ok ", "  A|B *  ", "a", "B", "ID-123", None, " ", "x.y"]})
+    params = {
+        "contains": ["a|b", "*", ".", "", None, "*"],
+        "regex": ["^id-[0-9]+$", "^$"],
+        "ignore_case": True,
+        "max_rate": 3 / 8,
+    }
+    result = _run_single_rule(df, "txt", {"string_noise": params})
+
+    assert result["status"] == "PASS"
+    assert result["failed_count"] == 3
+    assert result["failing_ratio"] == 3 / 8
+    assert result["samples"] == [
+        {"row_index": 1, "value": "  A|B *  "},
+        {"row_index": 4, "value": "ID-123"},
+        {"row_index": 7, "value": "x.y"},
+    ]
+
+
+def test_sample_limit_does_not_truncate_failure_counts():
+    df = pd.DataFrame({"amount": pd.array([1, None, -1, -2, -3], dtype="Int64")}, index=[5, 9, 9, 2, 3])
+    cfg = Config(columns={"amount": ColumnConfig(checks=[{"range": {"min": 0}}])})
+
+    cfg.report.sample_rows = 2
+    result = run_rules(df, cfg)[0]
+    assert result.failed_count == 4
+    assert result.samples == [{"row_index": 9, "value": None}, {"row_index": 9, "value": -1}]
+
+    cfg.report.sample_rows = 0
+    result = run_rules(df, cfg)[0]
+    assert result.failed_count == 4
+    assert result.samples == []
+
+
+def test_samples_preserve_order_across_sparse_failures_and_full_exports():
+    df = pd.DataFrame({"status": ["ok"] * 140_000})
+    df.loc[[2, 90_000, 139_999], "status"] = "bad"
+    expected = [{"row_index": idx, "value": "bad"} for idx in [2, 90_000, 139_999]]
+    column = ColumnConfig(checks=[{"allowed_values": {"values": ["ok"]}}])
+    cfg = Config(columns={"status": column})
+
+    for limit in (2, len(df), -1):
+        cfg.report.sample_rows = limit
+        result = run_rules(df, cfg)[0]
+        assert result.failed_count == 3
+        assert result.samples == expected[:limit]

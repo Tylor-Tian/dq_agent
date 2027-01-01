@@ -42,6 +42,21 @@ python -m dq_agent demo
 3. Add/extend tests under `tests/` for correctness and threshold behavior.
 4. Run `python -m pytest -q`.
 
+## Check string matching performance offline
+
+Run the same command in each checkout with the same Python environment.
+
+```bash
+python -m scripts.bench_string_noise --patterns 2
+python -m scripts.bench_string_noise --patterns 8
+```
+
+The script repeats a ten-row fixture to generate 500,000 Parquet rows. It checks
+the expected 100,000 or 200,000 matches and compares each report with the warm-up
+report after removing run-specific fields. It prints median and range over seven
+runs for the rules stage and the full in-process CLI, including file reads and
+artifact writes. Use `--rows 1000 --repeats 2` for a quick smoke test.
+
 ## Update benchmarks
 
 Run the benchmark scripts and refresh benchmark summaries:

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-import numpy as np
 import pandas as pd
 
 from dq_agent.config import Config
+from dq_agent.samples import build_samples as build_samples
 
 
 @dataclass
@@ -40,27 +39,6 @@ def register_anomaly(name: str) -> Callable[[AnomalyFn], AnomalyFn]:
 
 def get_anomaly(name: str) -> Optional[AnomalyFn]:
     return _ANOMALY_REGISTRY.get(name)
-
-
-def _normalize_value(value: Any) -> Any:
-    if pd.isna(value):
-        return None
-    if isinstance(value, (np.generic,)):
-        return value.item()
-    if isinstance(value, (pd.Timestamp, datetime)):
-        return value.isoformat()
-    return value
-
-
-def build_samples(series: pd.Series, mask: Iterable[bool], sample_rows: int) -> List[Dict[str, Any]]:
-    samples: List[Dict[str, Any]] = []
-    for idx, value in series[mask].head(sample_rows).items():
-        if isinstance(idx, (int, np.integer)):
-            row_index: Any = int(idx)
-        else:
-            row_index = str(idx)
-        samples.append({"row_index": row_index, "value": _normalize_value(value)})
-    return samples
 
 
 def run_anomalies(df: pd.DataFrame, cfg: Config) -> List[AnomalyResult]:
