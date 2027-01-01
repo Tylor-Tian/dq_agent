@@ -361,6 +361,27 @@ Statistical anomalies:
 - `outlier_mad` (robust outliers via MAD z-score)
 - `missing_rate` (null-rate anomaly)
 
+### Matching and report samples
+
+- `string_noise` checks all literal substrings in `contains` in one pass and evaluates each `regex` separately. A row matching several patterns counts once.
+- All five rules use the same failure count and threshold logic. Rules and detectors collect samples in input order. Set `report.sample_rows` to `0` to omit examples while keeping all counts and metrics.
+- `outlier_mad` now pairs each value with its own signed z-score by row position, even when several rows share the same `row_index`.
+
+### Offline performance check
+
+After installing from source, run these commands from the repository root.
+
+```bash
+python -m pytest -q tests/test_rules.py tests/test_anomalies.py
+python -m scripts.bench_string_noise --patterns 8 --rows 500000 --repeats 7
+```
+
+The [benchmark](scripts/bench_string_noise.py) repeats ten synthetic rows to build a 500,000-row Parquet file. With eight literals, it checks for 200,000 matching rows and compares each normalized report with the warm-up report. For a quick check, use `--rows 1000 --repeats 2`.
+
+In one local comparison on Windows (Python 3.12, pandas 3.1.2, PyArrow 27.0.0), the median **in-process CLI** time was **578 ms** (502–665 ms) at [`a168e69`](https://github.com/Tylor-Tian/dq_agent/commit/a168e694155c7c819322819f681a950b48d6cc11) and **266 ms** (250–314 ms) after the refactor. Each version ran once for warm-up, then seven times in alternating order. Timing included Parquet reads and artifact writes and excluded Python startup.
+
+Results depend on the workload and machine. To compare locally, copy the benchmark script into the baseline checkout's `scripts/` directory and run the same benchmark in each checkout with the same Python environment.
+
 ## Benchmarks (real labeled datasets)
 
 We evaluate dq_agent as an **error detector** on datasets that have real labels
@@ -454,6 +475,7 @@ source .venv/bin/activate
 - `dq_agent/contract.py` – contract validation
 - `dq_agent/rules/` – deterministic checks (registry-based)
 - `dq_agent/anomalies/` – anomaly detectors (registry-based)
+- `dq_agent/samples.py` – shared sample selection and formatting
 - `dq_agent/report/` – JSON + Markdown report writers
 - `tests/` – unit + integration tests
 

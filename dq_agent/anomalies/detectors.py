@@ -35,7 +35,7 @@ def missing_rate(
         status=status,
         metric={"null_count": null_count, "null_rate": null_rate, "total_count": total_count},
         threshold={"max_rate": max_rate},
-        samples=build_samples(series, null_mask, sample_rows),
+        samples=build_samples(series, null_mask, sample_rows) if null_count else [],
         explanation=explanation,
     )
 
@@ -71,8 +71,9 @@ def outlier_mad(
             explanation="No numeric values available for outlier detection.",
         )
 
-    median = float(np.median(clean.to_numpy()))
-    mad = float(np.median(np.abs(clean.to_numpy() - median)))
+    values = clean.to_numpy()
+    median = float(np.median(values))
+    mad = float(np.median(np.abs(values - median)))
     if mad == 0.0:
         z_scores = pd.Series(0.0, index=series.index)
     else:
@@ -80,33 +81,13 @@ def outlier_mad(
     z_abs = z_scores.abs()
     max_z = float(z_abs.max(skipna=True)) if not z_abs.empty else 0.0
     outlier_mask = z_abs > threshold
-    status = "FAIL" if bool(outlier_mask.any()) else "PASS"
+    has_outliers = bool(outlier_mask.any())
+    status = "FAIL" if has_outliers else "PASS"
     explanation = (
         f"Found values with MAD z-score above {threshold:.2f}."
         if status == "FAIL"
         else f"No values exceed MAD z-score threshold {threshold:.2f}."
     )
-
-    samples = []
-    for idx, value in series[outlier_mask].head(sample_rows).items():
-        if isinstance(idx, (int, np.integer)):
-            row_index: Any = int(idx)
-        else:
-            row_index = str(idx)
-        z_value = z_scores.loc[idx]
-        if pd.isna(value):
-            normalized_value = None
-        elif isinstance(value, np.generic):
-            normalized_value = value.item()
-        else:
-            normalized_value = value
-        samples.append(
-            {
-                "row_index": row_index,
-                "value": normalized_value,
-                "z": float(z_value) if not pd.isna(z_value) else None,
-            }
-        )
 
     return AnomalyResult(
         anomaly_id="outlier_mad",
@@ -114,6 +95,6 @@ def outlier_mad(
         status=status,
         metric={"median": median, "mad": mad, "max_z": max_z, "count": int(series.shape[0])},
         threshold={"z": threshold},
-        samples=samples,
+        samples=build_samples(series, outlier_mask, sample_rows, z_scores=z_scores) if has_outliers else [],
         explanation=explanation,
     )
